@@ -1,0 +1,141 @@
+#include <WiFi.h>
+#include <WebServer.h>
+
+const char* ssid = "Earf";
+const char* password = "23456788";
+
+// Định nghĩa chân L298N
+const int ENA = 32; const int IN1 = 12; const int IN2 = 13;
+const int IN3 = 14; const int IN4 = 27; const int ENB = 33;
+
+// Cảm biến siêu âm HC-SR04
+const int trigPin = 5;
+const int echoPin = 18;
+
+// Cảm biến dò line 5 mắt (L1, L2, Center, R2, R1)
+const int linePins[5] = {15, 2, 4, 16, 17};
+
+// Cấu hình PWM
+const int freq = 5000;
+const int resolution = 8;
+int currentSpeed = 180; // Giảm nhẹ tốc độ để dò line chính xác hơn
+
+// Trạng thái hệ thống
+bool autoMode = false; 
+long distance = 0;
+
+WebServer server(80);
+
+// --- HÀM ĐIỀU KHIỂN ĐỘNG CƠ ---
+void moveForward() {
+  ledcWrite(ENA, currentSpeed); ledcWrite(ENB, currentSpeed);
+  digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW);
+  digitalWrite(IN3, HIGH); digitalWrite(IN4, LOW);
+}
+
+void moveBackward() {
+  ledcWrite(ENA, currentSpeed); ledcWrite(ENB, currentSpeed);
+  digitalWrite(IN1, LOW); digitalWrite(IN2, HIGH);
+  digitalWrite(IN3, LOW); digitalWrite(IN4, HIGH);
+}
+
+void turnLeft() {
+  ledcWrite(ENA, currentSpeed); ledcWrite(ENB, currentSpeed);
+  digitalWrite(IN1, LOW); digitalWrite(IN2, HIGH);
+  digitalWrite(IN3, HIGH); digitalWrite(IN4, LOW);
+}
+
+void turnRight() {
+  ledcWrite(ENA, currentSpeed); ledcWrite(ENB, currentSpeed);
+  digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW); digitalWrite(IN4, HIGH);
+}
+
+void stopCar() {
+  digitalWrite(IN1, LOW); digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW); digitalWrite(IN4, LOW);
+}
+
+// --- HỆ THỐNG TỰ HÀNH (AUTONOMOUS) ---
+
+// Đo khoảng cách vật cản
+void checkObstacle() {
+  digitalWrite(trigPin, LOW); delayMicroseconds(2);
+  digitalWrite(trigPin, HIGH); delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+  long duration = pulseIn(echoPin, HIGH);
+  distance = duration * 0.034 / 2;
+}
+
+// Thuật toán dò line
+void lineFollowingLogic() {
+  int s[5];
+  for (int i = 0; i < 5; i++) s[i] = digitalRead(linePins[i]);
+
+  // Logic cơ bản: 1 là gặp vạch đen, 0 là nền trắng (tùy loại cảm biến)
+  if (s[2] == 1) { // Mắt giữa chạm vạch
+    moveForward();
+  } else if (s[1] == 1 || s[0] == 1) { // Lệch trái -> Rẽ trái
+    turnLeft();
+  } else if (s[3] == 1 || s[4] == 1) { // Lệch phải -> Rẽ phải
+    turnRight();
+  } else {
+    stopCar(); // Không thấy line thì dừng
+  }
+}
+
+// --- GIAO DIỆN WEB ---
+void handleRoot() {
+  String html = "<html><head><meta name='viewport' content='width=device-width, initial-scale=1.0'>";
+  html += "<style>button{width:85px;height:80px;margin:5px;font-size:18px;border-radius:10px;background:#ddd}";
+  html += ".cam{width:100%; max-width:400px; border:3px solid #333} .auto{background:#4CAF50; color:white}</style></head><body>";
+  html += "<center><h2>TAI'S HYBRID ROBOT</h2>";
+  html += "<img src='http://172.20.10.2:81/stream' class='cam'><br><br>";
+  
+  html += "<div><button class='auto' onclick=\"fetch('/toggleAuto')\">MODE: " + String(autoMode ? "AUTO" : "MANUAL") + "</button></div>";
+  
+  html += "<table><tr><td></td><td><button onclick=\"fetch('/forward')\">UP</button></td><td></td></tr>";
+  html += "<tr><td><button onclick=\"fetch('/left')\">LEFT</button></td><td><button style='background:#f44' onclick=\"fetch('/stop')\">STOP</button></td><td><button onclick=\"fetch('/right')\">RIGHT</button></td></tr>";
+  html += "<tr><td></td><td><button onclick=\"fetch('/backward')\">DOWN</button></td><td></td></tr></table>";
+  html += "</center></body></html>";
+  server.send(200, "text/html", html);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
+  pinMode(trigPin, OUTPUT); pinMode(echoPin, INPUT);
+  
+  for (int i = 0; i < 5; i++) pinMode(linePins[i], INPUT);
+
+  ledcAttach(ENA, freq, resolution);
+  ledcAttach(ENB, freq, resolution);
+
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) { delay(500); Serial.print("."); }
+  Serial.println("\nIP: " + WiFi.localIP().toString());
+
+  server.on("/", handleRoot);
+  server.on("/toggleAuto", []() { autoMode = !autoMode; stopCar(); server.send(200, "text/plain", "Toggled"); });
+  server.on("/forward", []() { if(!autoMode) moveForward(); server.send(200, "text/plain", "OK"); });
+  server.on("/backward", []() { if(!autoMode) moveBackward(); server.send(200, "text/plain", "OK"); });
+  server.on("/left", []() { if(!autoMode) turnLeft(); server.send(200, "text/plain", "OK"); });
+  server.on("/right", []() { if(!autoMode) turnRight(); server.send(200, "text/plain", "OK"); });
+  server.on("/stop", []() { stopCar(); server.send(200, "text/plain", "OK"); });
+  
+  server.begin();
+}
+
+void loop() {
+  server.handleClient();
+
+  if (autoMode) {
+    checkObstacle();
+    if (distance > 0 && distance < 20) { // Nếu vật cản < 20cm
+      stopCar();
+    } else {
+      lineFollowingLogic();
+    }
+  }
+}
